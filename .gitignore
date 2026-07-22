@@ -1,0 +1,26 @@
+# Drupal core & dependencies (Composer-managed, don't commit)
+/web/core
+/web/modules/contrib
+/web/themes/contrib
+/web/profiles/contrib
+/vendor
+
+# Drupal generated/local files
+/web/sites/*/files
+/web/sites/*/settings.local.php
+/web/sites/*/services.local.yml
+
+# DDEV local runtime (keep .ddev/config.yaml, ignore the rest)
+.ddev/.*
+!.ddev/config.yaml
+
+# Composer
+composer.phar
+
+# Node
+node_modules
+
+# OS/editor cruft
+.DS_Store
+Thumbs.db
+.vscode/
