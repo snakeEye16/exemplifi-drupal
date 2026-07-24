@@ -1,0 +1,78 @@
+langcode: en
+status: true
+dependencies:
+  module:
+    - content_moderation
+    - node
+  enforced:
+    module:
+      - dept_workflow
+id: department_content
+label: 'Department Content Workflow'
+type: content_moderation
+type_settings:
+  states:
+    draft:
+      label: Draft
+      weight: 0
+      published: false
+      default_revision: false
+    review:
+      label: Review
+      weight: 1
+      published: false
+      default_revision: false
+    reviewed:
+      label: Reviewed
+      weight: 2
+      published: false
+      default_revision: false
+    published:
+      label: Published
+      weight: 3
+      published: true
+      default_revision: true
+  transitions:
+    create_new_draft:
+      label: 'Create New Draft'
+      from:
+        - draft
+        - review
+        - reviewed
+        - published
+      to: draft
+      weight: 0
+    draft_to_review:
+      label: 'Submit for Review'
+      from:
+        - draft
+      to: review
+      weight: 1
+    review_to_reviewed:
+      label: 'Approve (send to Approver)'
+      from:
+        - review
+      to: reviewed
+      weight: 2
+    review_to_draft:
+      label: 'Reject to Author'
+      from:
+        - review
+      to: draft
+      weight: 3
+    reviewed_to_published:
+      label: 'Publish'
+      from:
+        - reviewed
+      to: published
+      weight: 4
+    reviewed_to_review:
+      label: 'Reject to Editor'
+      from:
+        - reviewed
+      to: review
+      weight: 5
+  entity_types:
+    node:
+      - landing_page
+  default_moderation_state: draft

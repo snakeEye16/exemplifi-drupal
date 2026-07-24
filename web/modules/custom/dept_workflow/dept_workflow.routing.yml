@@ -1,0 +1,7 @@
+dept_workflow.dashboard:
+  path: '/dashboard'
+  defaults:
+    _controller: '\Drupal\dept_workflow\Controller\DashboardController::build'
+    _title: 'Content Dashboard'
+  requirements:
+    _permission: 'view dept_workflow dashboard'

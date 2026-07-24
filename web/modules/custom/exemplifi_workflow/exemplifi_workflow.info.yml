@@ -1,0 +1,5 @@
+name: Exemplifi Workflow
+type: module
+description: Assignment workflow module
+core_version_requirement: ^11
+package: Custom

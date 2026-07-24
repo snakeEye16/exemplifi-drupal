@@ -1,0 +1,15 @@
+view own department landing pages:
+  title: 'View Landing Page content belonging to own department'
+  description: 'Grants view access to admin/content and node view for landing pages whose Department field matches the department on the user profile.'
+
+edit any department landing pages:
+  title: 'Edit any Landing Page content in own department'
+  description: 'Editors/Approvers/Administrators: edit access to landing pages in their own department regardless of author.'
+
+publish department landing pages:
+  title: 'Publish Landing Page content in own department'
+  description: 'Allows moving department content to the Published moderation state.'
+
+view dept_workflow dashboard:
+  title: 'Access the Department Content Dashboard'
+  description: 'View the dashboard page with the Department Content Summary and Assigned Content blocks.'

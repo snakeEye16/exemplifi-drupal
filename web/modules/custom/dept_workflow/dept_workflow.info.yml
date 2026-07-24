@@ -1,0 +1,14 @@
+name: 'Department Content Workflow'
+type: module
+description: 'Roles, department taxonomy, Landing Page content type, content moderation workflow, dashboard blocks and notifications for the Drupal assignment.'
+package: Custom
+core_version_requirement: ^10.3 || ^11
+dependencies:
+  - drupal:node
+  - drupal:taxonomy
+  - drupal:user
+  - drupal:content_moderation
+  - drupal:workflows
+  - drupal:views
+  - drupal:block
+  - drupal:field

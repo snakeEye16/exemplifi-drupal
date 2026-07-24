@@ -1,0 +1,176 @@
+<?php
+
+/**
+ * @file
+ * Department-scoped access control, admin/content filtering and workflow
+ * notification wiring for the Department Content Workflow module.
+ */
+
+use Drupal\Core\Access\AccessResult;
+use Drupal\Core\Entity\EntityInterface;
+use Drupal\Core\Session\AccountInterface;
+use Drupal\node\NodeInterface;
+use Drupal\views\ViewExecutable;
+
+/**
+ * Implements hook_node_access().
+ *
+ * Landing Page content is scoped by department:
+ * - Anyone with view rights can view PUBLISHED landing pages from ANY
+ *   department (read-only access to "other department urls").
+ * - Unpublished (Draft/Review/Reviewed) landing pages are only viewable by
+ *   the author, users in the same department with view/edit rights, or an
+ *   account holding a "any landing_page" bypass permission.
+ * - Update/delete outside one's own department is denied unless the
+ *   account holds an "any" bypass permission (Administrator).
+ */
+function dept_workflow_node_access(NodeInterface $node, $op, AccountInterface $account) {
+  if ($node->bundle() !== 'landing_page') {
+    return AccessResult::neutral();
+  }
+
+  // Full bypass for admins / anyone with the blanket "any" permissions.
+  if ($account->hasPermission('edit any landing_page content') && in_array($op, ['view', 'update', 'delete'], TRUE)) {
+    return AccessResult::neutral();
+  }
+
+  $user_dept = _dept_workflow_get_user_department($account);
+  $node_dept = _dept_workflow_get_node_department($node);
+  $same_department = $user_dept && $node_dept && $user_dept === $node_dept;
+  $is_owner = $account->isAuthenticated() && (int) $node->getOwnerId() === (int) $account->id();
+
+  switch ($op) {
+    case 'view':
+      if ($node->isPublished()) {
+        // Published content is readable site-wide (e.g. other-department
+        // users following a direct URL) as long as they have base
+        // "access content".
+        return AccessResult::neutral()->addCacheableDependency($node);
+      }
+      if ($is_owner || ($same_department && $account->hasPermission('view own department landing pages'))) {
+        return AccessResult::allowed()->addCacheableDependency($node)->cachePerUser();
+      }
+      return AccessResult::forbidden()->addCacheableDependency($node)->cachePerUser();
+
+    case 'update':
+      if ($is_owner && $account->hasPermission('edit own landing_page content')) {
+        return AccessResult::allowed()->cachePerUser();
+      }
+      if ($same_department && $account->hasPermission('edit any department landing pages')) {
+        return AccessResult::allowed()->cachePerUser();
+      }
+      // Cross-department: explicitly deny edit even if a generic "edit
+      // own"/"edit any" node permission would otherwise apply, per the
+      // "view only, not edit and delete" requirement.
+      if (!$same_department) {
+        return AccessResult::forbidden()->cachePerUser();
+      }
+      return AccessResult::neutral();
+
+    case 'delete':
+      if (!$same_department) {
+        return AccessResult::forbidden()->cachePerUser();
+      }
+      return AccessResult::neutral();
+  }
+
+  return AccessResult::neutral();
+}
+
+/**
+ * Implements hook_views_pre_query().
+ *
+ * Restricts the admin/content overview (the core "content" view, display
+ * page_1) to the current user's department for landing_page rows, unless
+ * they hold a bypass ("edit any landing_page content" / "bypass node
+ * access") permission. Non-landing_page rows (if any other content types
+ * exist on the site) are left untouched.
+ */
+function dept_workflow_views_pre_query(ViewExecutable $view) {
+  if ($view->id() !== 'content' || $view->current_display !== 'page_1') {
+    return;
+  }
+  $account = \Drupal::currentUser();
+  if ($account->hasPermission('edit any landing_page content') || $account->hasPermission('bypass node access')) {
+    return;
+  }
+  if (!$account->hasPermission('view own department landing pages')) {
+    return;
+  }
+  $user_dept = _dept_workflow_get_user_department($account);
+  if (!$user_dept) {
+    return;
+  }
+
+  $query = $view->query;
+  // Left-join field_department so non-landing_page rows (NULL on that
+  // column) still pass the OR clause below rather than being dropped.
+  $query->ensureTable('node__field_department', 0);
+  $query->addWhereExpression(
+    0,
+    "(node_field_data.type <> 'landing_page' OR node__field_department.field_department_target_id = :dept_id)",
+    [':dept_id' => $user_dept]
+  );
+}
+
+/**
+ * Implements hook_ENTITY_TYPE_presave() for nodes.
+ *
+ * Detects a moderation_state transition on Landing Page nodes and hands
+ * off to the notification service. Also stamps field_last_editor when an
+ * Editor approves content into the Reviewed state.
+ */
+function dept_workflow_node_presave(NodeInterface $node) {
+  if ($node->bundle() !== 'landing_page' || !$node->hasField('moderation_state') || $node->isNew()) {
+    return;
+  }
+
+  $original = $node->original ?? NULL;
+  if (!$original) {
+    return;
+  }
+
+  $from = $original->get('moderation_state')->value;
+  $to = $node->get('moderation_state')->value;
+  if ($from === $to) {
+    return;
+  }
+
+  if ($from === 'review' && $to === 'reviewed' && $node->hasField('field_last_editor')) {
+    $node->set('field_last_editor', ['target_id' => \Drupal::currentUser()->id()]);
+  }
+
+  \Drupal::service('dept_workflow.notifier')->notifyTransition($node, $from, $to);
+}
+
+/**
+ * Implements hook_mail().
+ */
+function dept_workflow_mail($key, &$message, $params) {
+  $message['subject'] = $params['subject'];
+  $message['body'][] = $params['body'];
+}
+
+/**
+ * Gets the taxonomy term ID of a user's department, or NULL.
+ */
+function _dept_workflow_get_user_department(AccountInterface $account) {
+  if (!$account->id()) {
+    return NULL;
+  }
+  $user = \Drupal::entityTypeManager()->getStorage('user')->load($account->id());
+  if (!$user || !$user->hasField('field_department') || $user->get('field_department')->isEmpty()) {
+    return NULL;
+  }
+  return (int) $user->get('field_department')->target_id;
+}
+
+/**
+ * Gets the taxonomy term ID of a landing page's department, or NULL.
+ */
+function _dept_workflow_get_node_department(NodeInterface $node) {
+  if (!$node->hasField('field_department') || $node->get('field_department')->isEmpty()) {
+    return NULL;
+  }
+  return (int) $node->get('field_department')->target_id;
+}

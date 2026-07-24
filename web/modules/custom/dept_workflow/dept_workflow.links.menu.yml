@@ -1,0 +1,5 @@
+dept_workflow.dashboard:
+  title: 'Dashboard'
+  route_name: dept_workflow.dashboard
+  menu_name: main
+  weight: -10

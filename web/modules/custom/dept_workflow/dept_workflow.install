@@ -1,0 +1,449 @@
+<?php
+
+/**
+ * @file
+ * Install/uninstall logic for Department Content Workflow.
+ */
+
+use Drupal\taxonomy\Entity\Vocabulary;
+use Drupal\taxonomy\Entity\Term;
+use Drupal\user\Entity\Role;
+use Drupal\node\Entity\NodeType;
+use Drupal\field\Entity\FieldStorageConfig;
+use Drupal\field\Entity\FieldConfig;
+use Drupal\workflows\Entity\Workflow;
+
+/**
+ * Implements hook_install().
+ */
+function dept_workflow_install() {
+  // Step 1: Create roles
+  _dept_workflow_create_roles();
+  
+  // Step 2: Create taxonomy vocabulary and terms
+  _dept_workflow_create_department_vocabulary();
+  
+  // Step 3: Create user fields
+  _dept_workflow_create_user_fields();
+  
+  // Step 4: Create the landing page content type
+  _dept_workflow_create_landing_page_type();
+  
+  // Step 5: Clear caches
+  drupal_flush_all_caches();
+  \Drupal::service('entity_type.bundle.info')->clearCachedBundles();
+  \Drupal::service('entity_field.manager')->clearCachedFieldDefinitions();
+  
+  // Step 6: Create the workflow
+  _dept_workflow_create_workflow();
+  
+  // Step 7: Grant permissions
+  _dept_workflow_grant_permissions();
+  
+  // Step 8: Create dummy content
+  _dept_workflow_create_dummy_content();
+  
+  // Final cache clear
+  drupal_flush_all_caches();
+  \Drupal::service('router.builder')->rebuild();
+  
+  \Drupal::messenger()->addStatus('Department Content Workflow installed successfully.');
+}
+
+/**
+ * Create the three custom roles.
+ */
+function _dept_workflow_create_roles() {
+  $roles = [
+    'author' => 'Author',
+    'editor' => 'Editor',
+    'approver' => 'Approver',
+  ];
+  foreach ($roles as $id => $label) {
+    if (!Role::load($id)) {
+      Role::create(['id' => $id, 'label' => $label])->save();
+    }
+  }
+}
+
+/**
+ * Create the Department taxonomy vocabulary + its 5 terms.
+ */
+function _dept_workflow_create_department_vocabulary() {
+  if (!Vocabulary::load('department')) {
+    Vocabulary::create([
+      'vid' => 'department',
+      'name' => 'Department',
+      'description' => 'Departments used to scope content and users.',
+    ])->save();
+  }
+
+  $terms = ['HR', 'IT', 'Finance', 'Sales', 'Marketing'];
+  $storage = \Drupal::entityTypeManager()->getStorage('taxonomy_term');
+  foreach ($terms as $name) {
+    $existing = $storage->loadByProperties(['vid' => 'department', 'name' => $name]);
+    if (empty($existing)) {
+      Term::create(['vid' => 'department', 'name' => $name])->save();
+    }
+  }
+}
+
+/**
+ * Add field_department and field_content_notify to the user entity.
+ */
+function _dept_workflow_create_user_fields() {
+  // field_department on user.
+  if (!FieldStorageConfig::loadByName('user', 'field_department')) {
+    FieldStorageConfig::create([
+      'field_name' => 'field_department',
+      'entity_type' => 'user',
+      'type' => 'entity_reference',
+      'settings' => ['target_type' => 'taxonomy_term'],
+      'cardinality' => 1,
+    ])->save();
+  }
+  if (!FieldConfig::loadByName('user', 'user', 'field_department')) {
+    FieldConfig::create([
+      'field_name' => 'field_department',
+      'entity_type' => 'user',
+      'bundle' => 'user',
+      'label' => 'Department',
+      'required' => TRUE,
+      'settings' => [
+        'handler' => 'default:taxonomy_term',
+        'handler_settings' => ['target_bundles' => ['department' => 'department']],
+      ],
+    ])->save();
+  }
+
+  // field_content_notify checkbox on user.
+  if (!FieldStorageConfig::loadByName('user', 'field_content_notify')) {
+    FieldStorageConfig::create([
+      'field_name' => 'field_content_notify',
+      'entity_type' => 'user',
+      'type' => 'boolean',
+      'cardinality' => 1,
+    ])->save();
+  }
+  if (!FieldConfig::loadByName('user', 'user', 'field_content_notify')) {
+    FieldConfig::create([
+      'field_name' => 'field_content_notify',
+      'entity_type' => 'user',
+      'bundle' => 'user',
+      'label' => 'Content Notify',
+      'description' => 'Receive email notifications for content workflow transitions relevant to you.',
+      'required' => FALSE,
+      'default_value' => [['value' => 0]],
+    ])->save();
+  }
+
+  // Clear field definitions cache
+  \Drupal::service('entity_field.manager')->clearCachedFieldDefinitions();
+
+  // Expose both fields on the form displays
+  _dept_workflow_configure_form_display('user', 'user', 'default', ['field_department', 'field_content_notify']);
+  _dept_workflow_configure_form_display('user', 'user', 'register', ['field_department', 'field_content_notify']);
+}
+
+/**
+ * Create the Landing Page content type.
+ */
+function _dept_workflow_create_landing_page_type() {
+  // Create content type if it doesn't exist
+  if (!NodeType::load('landing_page')) {
+    $node_type = NodeType::create([
+      'type' => 'landing_page',
+      'name' => 'Landing Page',
+      'description' => 'Department-owned landing page, moderated through the department workflow.',
+    ]);
+    $node_type->save();
+    
+    \Drupal::service('entity_type.bundle.info')->clearCachedBundles();
+    \Drupal::service('entity_field.manager')->clearCachedFieldDefinitions();
+  }
+
+  // Create body field storage if it doesn't exist
+  if (!FieldStorageConfig::loadByName('node', 'body')) {
+    FieldStorageConfig::create([
+      'field_name' => 'body',
+      'entity_type' => 'node',
+      'type' => 'text_with_summary',
+      'settings' => [
+        'display_summary' => TRUE,
+      ],
+      'cardinality' => 1,
+    ])->save();
+  }
+
+  // Create body field config for landing_page
+  if (!FieldConfig::loadByName('node', 'landing_page', 'body')) {
+    FieldConfig::create([
+      'field_name' => 'body',
+      'entity_type' => 'node',
+      'bundle' => 'landing_page',
+      'label' => 'Body',
+      'required' => FALSE,
+      'settings' => [
+        'display_summary' => TRUE,
+      ],
+    ])->save();
+  }
+
+  // Create field_department on landing_page
+  if (!FieldStorageConfig::loadByName('node', 'field_department')) {
+    FieldStorageConfig::create([
+      'field_name' => 'field_department',
+      'entity_type' => 'node',
+      'type' => 'entity_reference',
+      'settings' => ['target_type' => 'taxonomy_term'],
+      'cardinality' => 1,
+    ])->save();
+  }
+  
+  if (!FieldConfig::loadByName('node', 'landing_page', 'field_department')) {
+    FieldConfig::create([
+      'field_name' => 'field_department',
+      'entity_type' => 'node',
+      'bundle' => 'landing_page',
+      'label' => 'Department',
+      'required' => TRUE,
+      'settings' => [
+        'handler' => 'default:taxonomy_term',
+        'handler_settings' => ['target_bundles' => ['department' => 'department']],
+      ],
+    ])->save();
+  }
+
+  // Create field_last_editor on landing_page
+  if (!FieldStorageConfig::loadByName('node', 'field_last_editor')) {
+    FieldStorageConfig::create([
+      'field_name' => 'field_last_editor',
+      'entity_type' => 'node',
+      'type' => 'entity_reference',
+      'settings' => ['target_type' => 'user'],
+      'cardinality' => 1,
+    ])->save();
+  }
+  
+  if (!FieldConfig::loadByName('node', 'landing_page', 'field_last_editor')) {
+    FieldConfig::create([
+      'field_name' => 'field_last_editor',
+      'entity_type' => 'node',
+      'bundle' => 'landing_page',
+      'label' => 'Last reviewing editor',
+      'required' => FALSE,
+    ])->save();
+  }
+
+  // Clear field definitions cache
+  \Drupal::service('entity_field.manager')->clearCachedFieldDefinitions();
+
+  // Configure form and view displays
+  _dept_workflow_configure_form_display('node', 'landing_page', 'default', ['title', 'body', 'field_department']);
+  _dept_workflow_configure_view_display('node', 'landing_page', 'default', ['title', 'body', 'field_department']);
+}
+
+/**
+ * Creates the workflow and attaches it to landing_page.
+ */
+function _dept_workflow_create_workflow() {
+  // Double-check that landing_page exists
+  if (!NodeType::load('landing_page')) {
+    throw new \Exception('Landing Page content type must exist before creating workflow.');
+  }
+
+  // Ensure caches are clear
+  \Drupal::service('entity_type.bundle.info')->clearCachedBundles();
+  \Drupal::service('entity_field.manager')->clearCachedFieldDefinitions();
+
+  $workflow = Workflow::load('department_content');
+  if (!$workflow) {
+    $workflow = Workflow::create([
+      'id' => 'department_content',
+      'label' => 'Department Content Workflow',
+      'type' => 'content_moderation',
+    ]);
+  }
+
+  $type_settings = $workflow->get('type_settings') ?: [];
+  $type_settings['states'] = [
+    'draft' => ['label' => 'Draft', 'weight' => 0, 'published' => FALSE, 'default_revision' => FALSE],
+    'review' => ['label' => 'Review', 'weight' => 1, 'published' => FALSE, 'default_revision' => FALSE],
+    'reviewed' => ['label' => 'Reviewed', 'weight' => 2, 'published' => FALSE, 'default_revision' => FALSE],
+    'published' => ['label' => 'Published', 'weight' => 3, 'published' => TRUE, 'default_revision' => TRUE],
+  ];
+  $type_settings['transitions'] = [
+    'create_new_draft' => ['label' => 'Create New Draft', 'from' => ['draft', 'review', 'reviewed', 'published'], 'to' => 'draft', 'weight' => 0],
+    'draft_to_review' => ['label' => 'Submit for Review', 'from' => ['draft'], 'to' => 'review', 'weight' => 1],
+    'review_to_reviewed' => ['label' => 'Approve (send to Approver)', 'from' => ['review'], 'to' => 'reviewed', 'weight' => 2],
+    'review_to_draft' => ['label' => 'Reject to Author', 'from' => ['review'], 'to' => 'draft', 'weight' => 3],
+    'reviewed_to_published' => ['label' => 'Publish', 'from' => ['reviewed'], 'to' => 'published', 'weight' => 4],
+    'reviewed_to_review' => ['label' => 'Reject to Editor', 'from' => ['reviewed'], 'to' => 'review', 'weight' => 5],
+  ];
+  $type_settings['default_moderation_state'] = 'draft';
+  $workflow->set('type_settings', $type_settings);
+  $workflow->save();
+
+  // Attach the workflow to the landing_page bundle
+  \Drupal::service('entity_type.bundle.info')->clearCachedBundles();
+  \Drupal::service('entity_field.manager')->clearCachedFieldDefinitions();
+  
+  $plugin = $workflow->getTypePlugin();
+  $bundles = $plugin->getBundlesForEntityType('node');
+  
+  if (!in_array('landing_page', $bundles, TRUE)) {
+    $plugin->addEntityTypeAndBundle('node', 'landing_page');
+    $workflow->set('type_settings', $plugin->getConfiguration());
+    $workflow->save();
+  }
+}
+
+/**
+ * Grant the role permissions.
+ */
+function _dept_workflow_grant_permissions() {
+  user_role_grant_permissions('author', [
+    'create landing_page content',
+    'edit own landing_page content',
+    'view own department landing pages',
+    'view dept_workflow dashboard',
+    'access content overview',
+    'use department_content transition create_new_draft',
+    'use department_content transition draft_to_review',
+  ]);
+
+  user_role_grant_permissions('editor', [
+    'create landing_page content',
+    'edit own landing_page content',
+    'edit any department landing pages',
+    'view own department landing pages',
+    'view dept_workflow dashboard',
+    'access content overview',
+    'use department_content transition create_new_draft',
+    'use department_content transition review_to_reviewed',
+    'use department_content transition review_to_draft',
+  ]);
+
+  user_role_grant_permissions('approver', [
+    'edit any department landing pages',
+    'publish department landing pages',
+    'view own department landing pages',
+    'view dept_workflow dashboard',
+    'access content overview',
+    'use department_content transition create_new_draft',
+    'use department_content transition reviewed_to_published',
+    'use department_content transition reviewed_to_review',
+  ]);
+
+  // Administrator: give the site's admin role full permissions
+  $storage = \Drupal::entityTypeManager()->getStorage('user_role');
+  foreach ($storage->loadMultiple() as $role) {
+    if ($role->id() === 'administrator' || $role->isAdmin()) {
+      user_role_grant_permissions($role->id(), [
+        'create landing_page content',
+        'edit any landing_page content',
+        'delete any landing_page content',
+        'view any landing_page content',
+        'view own department landing pages',
+        'edit any department landing pages',
+        'publish department landing pages',
+        'view dept_workflow dashboard',
+        'access content overview',
+        'administer content moderation',
+        'administer workflows',
+        'use department_content transition create_new_draft',
+        'use department_content transition draft_to_review',
+        'use department_content transition review_to_reviewed',
+        'use department_content transition review_to_draft',
+        'use department_content transition reviewed_to_published',
+        'use department_content transition reviewed_to_review',
+      ]);
+    }
+  }
+}
+
+/**
+ * Create dummy Landing Page nodes.
+ */
+function _dept_workflow_create_dummy_content() {
+  $storage = \Drupal::entityTypeManager()->getStorage('taxonomy_term');
+  $terms = $storage->loadByProperties(['vid' => 'department']);
+  $node_storage = \Drupal::entityTypeManager()->getStorage('node');
+  
+  // Get an author user
+  $authors = \Drupal::entityTypeManager()->getStorage('user')
+    ->getQuery()
+    ->condition('roles', 'author')
+    ->accessCheck(FALSE)
+    ->execute();
+  
+  $author_id = reset($authors) ?: 1;
+
+  foreach ($terms as $term) {
+    $existing = $node_storage->loadByProperties([
+      'type' => 'landing_page',
+      'title' => $term->label() . ' Landing Page',
+    ]);
+    
+    if (!empty($existing)) {
+      continue;
+    }
+    
+    $node_storage->create([
+      'type' => 'landing_page',
+      'title' => $term->label() . ' Landing Page',
+      'uid' => $author_id,
+      'body' => [
+        'value' => '<p>Sample landing page content for the ' . $term->label() . ' department.</p>',
+        'format' => 'basic_html',
+      ],
+      'field_department' => ['target_id' => $term->id()],
+      'moderation_state' => 'draft',
+      'status' => 0,
+    ])->save();
+  }
+}
+
+/**
+ * Helper: Configure form display.
+ */
+function _dept_workflow_configure_form_display($entity_type, $bundle, $form_mode, array $fields) {
+  $display = \Drupal::service('entity_display.repository')
+    ->getFormDisplay($entity_type, $bundle, $form_mode);
+  $weight = 10;
+  foreach ($fields as $field_name) {
+    if (!$display->getComponent($field_name)) {
+      $options = ['weight' => $weight++];
+      if ($field_name === 'field_content_notify') {
+        $options['type'] = 'boolean_checkbox';
+      }
+      $display->setComponent($field_name, $options);
+    }
+  }
+  $display->save();
+}
+
+/**
+ * Helper: Configure view display.
+ */
+function _dept_workflow_configure_view_display($entity_type, $bundle, $view_mode, array $fields) {
+  $display = \Drupal::service('entity_display.repository')
+    ->getViewDisplay($entity_type, $bundle, $view_mode);
+  $weight = 10;
+  foreach ($fields as $field_name) {
+    if ($field_name === 'title') {
+      continue;
+    }
+    if (!$display->getComponent($field_name)) {
+      $display->setComponent($field_name, ['weight' => $weight++]);
+    }
+  }
+  $display->save();
+}
+
+/**
+ * Implements hook_uninstall().
+ */
+function dept_workflow_uninstall() {
+  // Deliberately leave content/config in place
+}

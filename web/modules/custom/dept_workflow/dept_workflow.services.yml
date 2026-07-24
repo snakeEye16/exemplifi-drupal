@@ -1,0 +1,14 @@
+services:
+  logger.channel.dept_workflow:
+    parent: logger.channel_base
+    arguments: ['dept_workflow']
+
+  dept_workflow.notifier:
+    class: Drupal\dept_workflow\NotificationService
+    arguments:
+      - '@entity_type.manager'
+      - '@plugin.manager.mail'
+      - '@module_handler'
+      - '@config.factory'
+      - '@language_manager'
+      - '@logger.channel.dept_workflow'
